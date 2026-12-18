@@ -1,19 +1,24 @@
 /**
  * Thin wrapper around the Hugging Face Inference Providers API (OpenAI-compatible).
  *
- * URL format: https://router.huggingface.co/{provider}/v1/chat/completions
- * The model ID in the body must be the provider's alias, not the HF canonical ID.
+ * One endpoint for every provider: https://router.huggingface.co/v1/chat/completions
+ * The provider is pinned with a suffix on the HF model ID: "google/gemma-3-12b-it:deepinfra".
  *
- * IMPORTANT: providers retire models without notice. In Aug 2026 the previous
- * extraction model (together / Qwen2.5-7B-Instruct-Turbo) was dropped from the
- * router catalog entirely, so every call returned a permanent 503 "Service
- * unavailable" and the capture screen showed "Failed to parse note". The
- * prototype broke while sitting untouched.
+ * IMPORTANT: Hugging Face changes this without notice, and the prototype breaks
+ * while sitting untouched. Both failures showed as "Failed to parse note":
+ *   - Aug 2026: the extraction model (together / Qwen2.5-7B-Instruct-Turbo) was
+ *     dropped from the catalog, so every call returned a permanent 503.
+ *   - Dec 2026: the router stopped accepting per-provider paths
+ *     (/{provider}/v1/chat/completions → 400 "Direct requests to /<provider> are
+ *     no longer supported"), and featherless-ai, nscale and novita stopped
+ *     serving these models.
  *
- * So calls now walk a list of {provider, model} candidates and use the first
- * that answers. Re-check the catalog with:
+ * So calls walk a list of {provider, model} candidates and use the first that
+ * answers. Re-check the catalog (public, no token) with:
  *   curl -s https://router.huggingface.co/v1/models
  */
+
+const HF_ROUTER_URL = 'https://router.huggingface.co/v1/chat/completions'
 
 export interface ModelCandidate {
   provider: string
@@ -22,22 +27,22 @@ export interface ModelCandidate {
 
 /**
  * Field extraction, ordered best-first. Every entry was confirmed "live" in the
- * router catalog on 2026-08-21. The same model sits on two providers first, then
+ * router catalog on 2026-12-18. The same model sits on two providers first, then
  * a different model family — so neither one provider going down nor one model
  * being retired can take out the whole chain.
  */
 export const HF_TEXT_CANDIDATES: ModelCandidate[] = [
-  { provider: 'featherless-ai', model: 'google/gemma-3-12b-it' },
-  { provider: 'deepinfra',      model: 'google/gemma-3-12b-it' },
-  { provider: 'nscale',         model: 'meta-llama/Llama-3.1-8B-Instruct' },
-  { provider: 'novita',         model: 'meta-llama/Llama-3.1-8B-Instruct' },
+  { provider: 'deepinfra', model: 'google/gemma-3-12b-it' },
+  { provider: 'nextbit',   model: 'google/gemma-3-12b-it' },
+  { provider: 'groq',      model: 'meta-llama/Llama-3.1-8B-Instruct' },
+  { provider: 'deepinfra', model: 'meta-llama/Llama-3.1-8B-Instruct' },
 ]
 
 /** Shift summaries — Gemma 3 writes more natural prose with low hallucination. */
 export const HF_SUMMARY_CANDIDATES: ModelCandidate[] = [
-  { provider: 'featherless-ai', model: 'google/gemma-3-12b-it' },
-  { provider: 'deepinfra',      model: 'google/gemma-3-12b-it' },
-  { provider: 'featherless-ai', model: 'google/gemma-3-27b-it' },
+  { provider: 'deepinfra', model: 'google/gemma-3-12b-it' },
+  { provider: 'nextbit',   model: 'google/gemma-3-12b-it' },
+  { provider: 'nebius',    model: 'google/gemma-3-27b-it' },
 ]
 
 // Back-compat single-value exports (the head of each chain)
@@ -70,10 +75,9 @@ export async function hfChat(options: HFChatOptions): Promise<string> {
   if (!token) throw new Error('HF_API_TOKEN not configured')
 
   const provider = options.provider ?? HF_DEFAULT_PROVIDER
-  const routerUrl = `https://router.huggingface.co/${provider}/v1/chat/completions`
-  const model = options.model ?? HF_TEXT_MODEL
+  const model = `${options.model ?? HF_TEXT_MODEL}:${provider}`
 
-  const res = await fetch(routerUrl, {
+  const res = await fetch(HF_ROUTER_URL, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
